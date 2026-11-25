@@ -27,6 +27,10 @@ for host in ${HOSTS[@]}; do
 		continue
 	fi
 
+	# stderr and exit codes of this run, kept until the next run of the host
+	hostlog=$LOG_DIR/$host.log
+	echo "`date` backup of $host" > $hostlog
+
 	[ -r ${EXCLUDE_DIR}/${host} ] && options="$options --exclude-from ${EXCLUDE_DIR}/${host}"
 	[ $DEBUG_RSYNC == 1 ] && options="$options -vP --human-readable"
 	i=0
@@ -36,8 +40,9 @@ for host in ${HOSTS[@]}; do
 		debug "rsync loop try" "$i"
 		rsync_command="rsync -aAX $options --bwlimit $BW_LIMIT --numeric-ids --exclude-from $EXCLUDE_PATH --delete --delete-after --ignore-errors --hard-links --inplace --delete-excluded $host:/ $MOUNT_DIR/$host"
 		debug "rsync command" "$rsync_command"
-		$rsync_command 2> >(while read line; do echo -e "${Red}${line}${Reset}" >&2; done)
+		$rsync_command 2> >(tee -a $hostlog | while read line; do echo -e "${Red}${line}${Reset}" >&2; done)
 		status=$?
+		echo "`date` try $i: rsync exit $status" >> $hostlog
 		debug "rsync status" "$status"
 	done
 	debug "rsync loop end" "$i $status"
@@ -49,6 +54,10 @@ for host in ${HOSTS[@]}; do
 	else
 		error "rsync failed" "${host}: skipping create snapshot"
 	fi
+	# One line per host and run. vanished = "file has vanished" (rsync exit 24):
+	# rotating files that belong in backup_exclude.d/<host>, not in the backup.
+	vanished=$(grep 'file has vanished' $hostlog | sort -u | wc -l)
+	echo "`date '+%F %T'` $host tries=$i exit=$status snapshot=$([ $status -eq 0 ] && echo yes || echo no) vanished=$vanished" >> $LOG_DIR/runs.log
 	rem_old="/sbin/zfs list -t snapshot -o name -H |awk -v keep=$(date -d "now -$KEEP_DAYS days" +"%Y%m%d") -F '[ @]' '/$host/ {date=substr(\$2,1,4) substr(\$2,6,2) substr(\$2,9,2); count[date]++; snap[date][count[date]]=\$0} END { for (key in count) { if ( key <= keep) { for ( prt in snap[key] ) { print snap[key][prt] }}} }' | xargs -r -n 1 /sbin/zfs destroy"
 	debug "deleting all older than $KEEP_DAYS days old" "$rem_old"
 	eval $rem_old 2> >(while read line; do echo -e "${Red}${line}${Reset}" >&2; done)

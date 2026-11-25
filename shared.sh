@@ -52,4 +52,8 @@ fi
 
 mkdir -p $LOCK_DIR
 
+# Default for configs copied from config.sh.def before LOG_DIR existed.
+: ${LOG_DIR:=/var/log/zfs-snap-backup}
+mkdir -p $LOG_DIR
+
 # vim: noexpandtab tabstop=2 shiftwidth=2 nowrap

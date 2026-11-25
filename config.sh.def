@@ -33,6 +33,12 @@ LOCK_DIR=/run/lock/backup
 # limit rsync bandwidth per sec
 : ${BW_LIMIT:=35M}
 
+# where backup.sh keeps, per host, the stderr and exit code of the last run
+# (<host>.log, overwritten each run) and one summary line per host and run
+# (runs.log). Without it a failed rsync left only "rsync failed" in a cron
+# mail nobody received - the cause was gone.
+: ${LOG_DIR:=/var/log/zfs-snap-backup}
+
 # debug settings
 : ${DEBUG:=1}
 : ${DEBUG_RSYNC:=1}

@@ -46,7 +46,28 @@ for host in ${HOSTS[@]}; do
 		debug "rsync status" "$status"
 	done
 	debug "rsync loop end" "$i $status"
-	if [ $status -eq 0 ]; then
+	# Exit 24 = "partial transfer due to vanished source files": everything else
+	# was copied, only files that disappeared while rsync ran (logs, caches, temp
+	# files of a live host) were missing. A retry that comes out clean (0) is
+	# still preferred, hence 24 keeps the loop going; but when the last try also
+	# ends with 24 the copy is good enough to snapshot - skipping it cost a whole
+	# day of backups of a host whose files simply never stop vanishing.
+	#
+	# 24 does not hide a real error. rsync (cleanup.c, _exit_cleanup) sets the
+	# code from the io_error flags in the order DEL_LIMIT, VANISHED and, last,
+	# GENERAL or an error of a single file transfer (got_xfer_error) -> 23, so
+	# 23 overrides 24 whenever both happened in one run, and
+	# check_vanished_status() enforces it once more. Errors that end the run
+	# early (12, 30, 255, ...) are returned as they are and never become 24.
+	# Only 0 and 24 get a snapshot; every other code still does not.
+	snapshot=no
+	if [ $status -eq 0 ] || [ $status -eq 24 ]; then
+		snapshot=yes
+	fi
+	if [ $snapshot == yes ]; then
+		if [ $status -eq 24 ]; then
+			debug "rsync status 24" "${host}: only vanished files, creating snapshot anyway"
+		fi
 		snap_command="/sbin/zfs snap ${POOL}/${host}@$(date +'%Y-%m-%d-%H:%M:%S')"
 		debug "creating snapshot" "$snap_command"
 		$snap_command 2> >(while read line; do echo -e "${Red}${line}${Reset}" >&2; done)
@@ -57,7 +78,7 @@ for host in ${HOSTS[@]}; do
 	# One line per host and run. vanished = "file has vanished" (rsync exit 24):
 	# rotating files that belong in backup_exclude.d/<host>, not in the backup.
 	vanished=$(grep 'file has vanished' $hostlog | sort -u | wc -l)
-	echo "`date '+%F %T'` $host tries=$i exit=$status snapshot=$([ $status -eq 0 ] && echo yes || echo no) vanished=$vanished" >> $LOG_DIR/runs.log
+	echo "`date '+%F %T'` $host tries=$i exit=$status snapshot=$snapshot vanished=$vanished" >> $LOG_DIR/runs.log
 	rem_old="/sbin/zfs list -t snapshot -o name -H |awk -v keep=$(date -d "now -$KEEP_DAYS days" +"%Y%m%d") -F '[ @]' '/$host/ {date=substr(\$2,1,4) substr(\$2,6,2) substr(\$2,9,2); count[date]++; snap[date][count[date]]=\$0} END { for (key in count) { if ( key <= keep) { for ( prt in snap[key] ) { print snap[key][prt] }}} }' | xargs -r -n 1 /sbin/zfs destroy"
 	debug "deleting all older than $KEEP_DAYS days old" "$rem_old"
 	eval $rem_old 2> >(while read line; do echo -e "${Red}${line}${Reset}" >&2; done)
